@@ -1,0 +1,2 @@
+# Run pg_dump daily at 02:00 UTC-6 = 08:00 UTC
+0 8 * * * /backup.sh

@@ -1,0 +1,17 @@
+FROM python:3.11-slim
+
+RUN useradd --create-home --no-log-init app
+
+WORKDIR /app
+
+# Minimal deps: Streamlit + httpx for agent API calls + dotenv.
+# No asyncpg, no cryptography — admin never touches the DB or encryption keys.
+COPY 04_admin/requirements.txt ./requirements.txt
+RUN pip install --no-cache-dir -r requirements.txt
+
+# Copy only 04_admin/ contents — app.py lands at /app/app.py.
+COPY 04_admin/ ./
+
+USER app
+
+CMD ["streamlit", "run", "app.py", "--server.port=8501", "--server.address=0.0.0.0"]

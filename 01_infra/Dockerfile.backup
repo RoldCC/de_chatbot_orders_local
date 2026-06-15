@@ -1,0 +1,16 @@
+FROM postgres:16-alpine
+
+# supercronic: container-native cron (respects signals, no syslog dependency).
+# Uses linux/amd64 binary — matches x86_64 VPS. For arm64 change the suffix.
+ENV SUPERCRONIC_URL=https://github.com/aptible/supercronic/releases/download/v0.2.29/supercronic-linux-amd64
+
+RUN apk add --no-cache curl && \
+    curl -fsSL "$SUPERCRONIC_URL" -o /usr/local/bin/supercronic && \
+    chmod +x /usr/local/bin/supercronic && \
+    mkdir -p /backups
+
+COPY 01_infra/backup.sh /backup.sh
+COPY 01_infra/backup_cron /backup_cron
+RUN chmod +x /backup.sh
+
+CMD ["supercronic", "/backup_cron"]

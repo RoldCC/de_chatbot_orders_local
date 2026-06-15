@@ -1,0 +1,177 @@
+# ── Shared network ────────────────────────────────────────────────────────────
+# All services communicate on the 'internal' bridge network using their service
+# names as hostnames (e.g. agent:8000, postgres:5432). Nothing except nginx
+# is reachable from outside Docker — this is enforced by not publishing ports
+# for postgres, redis, agent, or admin.
+networks:
+  internal:
+    driver: bridge
+
+# ── Named volumes ─────────────────────────────────────────────────────────────
+# Named volumes persist across container restarts and 'docker compose down'.
+# They are managed by Docker and excluded from git via .gitignore.
+volumes:
+  postgres_data:          # PostgreSQL WAL + data files
+  redis_data:             # Redis AOF + RDB snapshots
+  postgres_backup_data:   # pg_dump files (access via: docker cp or volume mount)
+
+services:
+
+  # ── nginx ───────────────────────────────────────────────────────────────────
+  # The only service with external ports. Acts as a reverse proxy, handles
+  # WebSocket upgrade for the agent, and enforces basic auth for the admin panel.
+  nginx:
+    image: nginx:1.25-alpine
+    ports:
+      - "80:80"      # Agent / Telegram long-polling
+      - "8080:8080"  # Admin panel (basic auth enforced by nginx)
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+      - ../.htpasswd:/etc/nginx/.htpasswd:ro
+    depends_on:
+      - agent
+      - admin
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:80 || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    networks:
+      - internal
+    restart: unless-stopped
+
+  # ── agent ────────────────────────────────────────────────────────────────────
+  # The agent core: receives Telegram messages via long-polling, runs the LLM
+  # tool loop, writes orders to PostgreSQL, and stores chat history in Redis.
+  # Built from Dockerfile.agent which copies only 03_agent/ — no admin code.
+  agent:
+    build:
+      context: ..
+      dockerfile: 01_infra/Dockerfile.agent
+    env_file: ../.env
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8000/health')\""]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+    networks:
+      - internal
+    restart: unless-stopped
+
+  # ── admin ────────────────────────────────────────────────────────────────────
+  # Owner-facing admin panel. Built from Dockerfile.admin which copies only
+  # 04_admin/ — no agent code, no encryption key, no database credentials.
+  # All data access goes through HTTP calls to agent:8000.
+  #
+  # SECURITY: Only the vars listed under environment: are injected.
+  # ENCRYPTION_KEY and POSTGRES_* are intentionally absent — admin never
+  # touches the database or decrypts PII directly.
+  admin:
+    build:
+      context: ..
+      dockerfile: 01_infra/Dockerfile.admin
+    environment:
+      AGENT_URL: "http://agent:8000"
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD}
+      ADMIN_SECRET: ${ADMIN_SECRET}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN}
+      TELEGRAM_ADMIN_CHAT_ID: ${TELEGRAM_ADMIN_CHAT_ID}
+      LOW_STOCK_THRESHOLD: ${LOW_STOCK_THRESHOLD:-5}
+    depends_on:
+      agent:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8501')\""]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    networks:
+      - internal
+    restart: unless-stopped
+
+  # ── postgres ─────────────────────────────────────────────────────────────────
+  postgres:
+    image: postgres:16-alpine
+    env_file: ../.env
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-impresiones_3d}
+      POSTGRES_USER: ${POSTGRES_USER:-app_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ../02_db/schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
+      - ../02_db/seed_materials.sql:/docker-entrypoint-initdb.d/02_seed.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - internal
+    restart: unless-stopped
+
+  # ── redis ────────────────────────────────────────────────────────────────────
+  redis:
+    image: redis:7-alpine
+    command: >
+      redis-server
+      --maxmemory 256mb
+      --maxmemory-policy allkeys-lru
+      --save 900 1
+      --save 300 10
+      --appendonly yes
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - internal
+    restart: unless-stopped
+
+  # ── postgres-backup ──────────────────────────────────────────────────────────
+  # Runs supercronic to execute pg_dump nightly at 02:00 UTC-6 (08:00 UTC).
+  postgres-backup:
+    build:
+      context: ..
+      dockerfile: 01_infra/Dockerfile.backup
+    env_file: ../.env
+    volumes:
+      - postgres_backup_data:/backups
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - internal
+    restart: "no"
+
+  # ── monitor ──────────────────────────────────────────────────────────────────
+  # Polls agent, postgres, and redis every MONITOR_INTERVAL_SECONDS.
+  # Built from Dockerfile.monitor which copies only monitor.py — minimal image.
+  # Starts after agent is running (service_started) so it can detect startup
+  # failures; waits for postgres/redis to be healthy before probing them.
+  monitor:
+    build:
+      context: ..
+      dockerfile: 01_infra/Dockerfile.monitor
+    env_file: ../.env
+    depends_on:
+      agent:
+        condition: service_started
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - internal
+    restart: unless-stopped

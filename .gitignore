@@ -1,0 +1,42 @@
+# Environment — never commit secrets
+.env
+
+# Python virtual environment
+.venv/
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.Python
+*.egg-info/
+dist/
+build/
+
+# Docker volumes (local data)
+postgres_data/
+redis_data/
+
+# Streamlit cache
+.streamlit/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Logs
+*.log
+logs/
+
+# Pytest
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Alembic — keep migrations, ignore cache
+02_db/migrations/__pycache__/
