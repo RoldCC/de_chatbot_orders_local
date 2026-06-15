@@ -53,6 +53,3 @@ Telegram ──► Nginx ──► FastAPI (WebSockets) ──► DeepSeek LLM
 
 ---
 
-## Legal
-
-This system processes personal data of Costa Rican citizens and is subject to **Ley 8968 de Protección de Datos Personales**. PRODHAB registration is required before production deployment. See `CLAUDE_LAW.md` section 6 for full privacy compliance details.
